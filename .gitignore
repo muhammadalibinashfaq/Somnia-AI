@@ -1,0 +1,7 @@
+__pycache__/
+*.edf
+*.mat
+*.fif
+*.h5
+*.pt
+*.pth
