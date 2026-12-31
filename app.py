@@ -11,7 +11,6 @@ import streamlit as st
 try:
     import numpy as np
     import pandas as pd
-    import tensorflow as tf
     from preprocess import CLASSES, load_edf
 except Exception as exc:  # Show a useful setup message instead of a raw traceback.
     st.set_page_config(page_title="SOMNIA AI", page_icon="🌙", layout="wide")
@@ -161,12 +160,50 @@ if not MODEL_PATH.is_file():
 
 @st.cache_resource(show_spinner=False)
 def load_model():
+    # TensorFlow is imported only when a recording is ready for inference.
+    # This lets the upload interface appear without waiting for TensorFlow startup.
+    import tensorflow as tf
+
     return tf.keras.models.load_model(str(MODEL_PATH), compile=False)
+
+
+@st.cache_data(show_spinner=False, max_entries=3)
+def predict_epochs(eeg: np.ndarray) -> np.ndarray:
+    """Cache predictions so Streamlit widget reruns do not repeat inference."""
+    network = load_model()
+    prediction = network.predict(eeg, batch_size=64, verbose=0)
+    if isinstance(prediction, (list, tuple)):
+        if len(prediction) != 1:
+            raise ValueError("The loaded model returned multiple outputs; one classification output was expected.")
+        prediction = prediction[0]
+    return np.asarray(prediction, dtype=np.float32)
 
 
 # -----------------------------------------------------------------------------
 # Recording selection and preprocessing
 # -----------------------------------------------------------------------------
+@st.cache_data(show_spinner=False, max_entries=2)
+def preprocess_uploaded_edf(
+    psg_bytes: bytes,
+    psg_name: str,
+    hyp_bytes: bytes | None,
+    hyp_name: str | None,
+):
+    """Read and preprocess identical uploaded EDF files only once per cache entry."""
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        psg_path = Path(tmp_dir) / f"psg_{Path(psg_name).name}"
+        psg_path.write_bytes(psg_bytes)
+        paths = [str(psg_path)]
+
+        if hyp_bytes is not None and hyp_name:
+            hyp_path = Path(tmp_dir) / f"hyp_{Path(hyp_name).name}"
+            hyp_path.write_bytes(hyp_bytes)
+            paths.append(str(hyp_path))
+
+        eeg_data, labels = load_edf(*paths)
+        return np.asarray(eeg_data), None if labels is None else np.asarray(labels)
+
+
 with st.container():
     st.markdown("#### Analyse a recording")
     available_sources = (["Held-out research sample"] if SAMPLE_PATH.is_file() else []) + ["Upload a recording"]
@@ -203,17 +240,13 @@ with st.container():
             st.stop()
 
         try:
-            with tempfile.TemporaryDirectory() as tmp_dir:
-                psg_path = Path(tmp_dir) / f"psg_{Path(psg_file.name).name}"
-                psg_path.write_bytes(psg_file.getbuffer())
-                input_paths = [str(psg_path)]
-
-                if hyp_file is not None:
-                    hyp_path = Path(tmp_dir) / f"hyp_{Path(hyp_file.name).name}"
-                    hyp_path.write_bytes(hyp_file.getbuffer())
-                    input_paths.append(str(hyp_path))
-
-                x, y = load_edf(*input_paths)
+            with st.spinner("Preparing the EEG recording…"):
+                x, y = preprocess_uploaded_edf(
+                    psg_file.getvalue(),
+                    psg_file.name,
+                    hyp_file.getvalue() if hyp_file is not None else None,
+                    hyp_file.name if hyp_file is not None else None,
+                )
         except Exception as exc:
             st.error(
                 "The EDF recording could not be processed. Confirm that it is a valid Sleep-EDF file "
@@ -253,14 +286,10 @@ if y is not None:
 # Inference
 # -----------------------------------------------------------------------------
 try:
-    with st.spinner("Analysing EEG epochs…"):
-        network = load_model()
-        raw_predictions = network.predict(x, batch_size=64, verbose=0)
-
-    if isinstance(raw_predictions, (list, tuple)):
-        if len(raw_predictions) != 1:
-            raise ValueError("The loaded model returned multiple outputs; this dashboard expects one classification output.")
-        raw_predictions = raw_predictions[0]
+    with st.spinner("Loading the neural network and analysing EEG epochs…"):
+        # First analysis can take longer while TensorFlow and the model initialise.
+        # Cached predictions are reused on normal Streamlit widget reruns.
+        raw_predictions = predict_epochs(x)
 
     prob = np.asarray(raw_predictions, dtype=np.float32)
     if prob.ndim != 2 or prob.shape[0] != len(x):
@@ -561,8 +590,11 @@ showEpoch(0);
 </html>'''
 
 # Use class names from preprocess.py rather than maintaining a second hard-coded order.
-step = 3 if len(x) <= 1000 else 6
-wave = (x[:, ::step, 0] * 100).round().astype(np.int32)
+# Keep at most 160 points per 30-second epoch for the interactive waveform.
+# Sending every raw EEG point into the browser makes the embedded dashboard slow.
+wave_points = min(160, x.shape[1])
+wave_indices = np.linspace(0, x.shape[1] - 1, num=wave_points, dtype=np.int32)
+wave = (x[:, wave_indices, 0] * 100).round().astype(np.int16)
 wave = np.clip(wave, -5000, 5000)
 chart_data = {
     "p": prob.round(5).tolist(),
