@@ -7,10 +7,10 @@ import tensorflow as tf
 from preprocess import CLASSES, load_edf
 
 from pathlib import Path
-ROOT = Path(__file__).parent
+ROOT = Path.cwd()
 MODEL = str(next(ROOT.rglob("CNN_LSTM.keras"), ROOT / "model/CNN_LSTM.keras"))
-SAMPLE = str(next(ROOT.rglob("test_night.npz"), ROOT / "sample/test_night.npz"))ROW = np.array([4, 2, 1, 0, 3])  # plot height: N3, N2, N1, REM, Wake (top)
-
+SAMPLE = str(next(ROOT.rglob("test_night.npz"), ROOT / "sample/test_night.npz"))
+ROW = np.array([4, 2, 1, 0, 3])  # plot height: N3, N2, N1, REM, Wake (top)
 st.set_page_config(page_title="SOMNIA AI", layout="wide")
 st.title("SOMNIA AI")
 st.write("Sleep staging from one EEG channel (Fpz-Cz). Research prototype, not for diagnosis.")
